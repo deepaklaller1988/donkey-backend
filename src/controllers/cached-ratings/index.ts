@@ -11,10 +11,6 @@ const getCachedRatings = async (req: Request, res: Response) =>{
             console.log("Media Id or Media Type is missing")
             return res.sendError(res, "Media Id or Media Type is missing");
         }
-        if (!mediaId || !mediaType) {
-            console.log("Media Id or Media Type is missing")
-            return res.sendError(res, "Media Id or Media Type is missing");
-        }
 
         const findRating = await IMDBRating.findOne({
             where:{
@@ -27,8 +23,8 @@ const getCachedRatings = async (req: Request, res: Response) =>{
             const cachedAt = moment(findRating.cached_date);
             const now = moment();
 
-            // Check if data is still within the 2-day validity period
-            if (now.diff(cachedAt, 'days') < 2) {
+            // Check if data is still within the 4-day validity period
+            if (now.diff(cachedAt, 'days') < 4) {
                 console.log('Serving from cache');
                 return res.sendSuccess(res, findRating);
             }else{
