@@ -1,6 +1,20 @@
+function requireEncryptSecret(): string {
+  const value = process.env.ENCRYPT_SECRET;
+
+  if (!value || value.trim().length < 16) {
+    throw new Error(
+      "ENCRYPT_SECRET must be set to a strong secret (min 16 chars). See .env.example."
+    );
+  }
+
+  return value;
+}
+
 const CONF = {
-    saltRounds: 10,
-    encryptSecret: '9f38e3db5285cba3deda14179479d2f5',
-  };
-  
-  export default CONF;
+  saltRounds: 10,
+  get encryptSecret() {
+    return requireEncryptSecret();
+  },
+};
+
+export default CONF;

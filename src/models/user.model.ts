@@ -21,7 +21,17 @@ const User = db.define('users', {
   password: {
     type: DataTypes.STRING,
     allowNull: false
-  }
+  },
+  locale: {
+    type: DataTypes.STRING(8),
+    allowNull: false,
+    defaultValue: "en",
+  },
+  show_continue_watching_on_home: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: true,
+  },
 });
 
 User.sync()

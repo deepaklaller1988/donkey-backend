@@ -1,16 +1,23 @@
 import { Request, Response } from "express";
 import User from "../../models/user.model";
-import { checkAccessToken, generateTokens } from "../../util/auth";
+import { generateTokens } from "../../util/auth";
 import * as bcrypt from "bcrypt";
 import * as crypto from "crypto";
 import hash from "../../util/hash";
+import { getAuthUserId } from "../../util/auth-user";
 
 import UserToken from "../../models/user-token.model";
 import { sendForgotEmail } from "../../provider/send-mail";
 
+function sanitizeUser(user: any) {
+  const json = typeof user?.toJSON === "function" ? user.toJSON() : { ...user };
+  delete json.password;
+  return json;
+}
+
 const createUser = async (req: Request, res: Response) => {
   try {
-     const emailExists = await User.findOne({
+    const emailExists = await User.findOne({
       where: { email: req.body.email },
     });
 
@@ -22,9 +29,9 @@ const createUser = async (req: Request, res: Response) => {
       });
     }
 
-     const hashedPassword = await bcrypt.hash(req.body.password, 10);
+    const hashedPassword = await bcrypt.hash(req.body.password, 10);
 
-     const usernameExists = await User.findOne({
+    const usernameExists = await User.findOne({
       where: { username: req.body.username },
     });
 
@@ -36,19 +43,19 @@ const createUser = async (req: Request, res: Response) => {
       });
     }
 
-     const userCreated = {
+    const userCreated = {
       username: req.body.username,
       email: req.body.email,
       password: hashedPassword,
     };
     const user = await User.create(userCreated);
 
-     const { accessToken } = await generateTokens(user.dataValues.id);
+    const { accessToken } = await generateTokens(user.dataValues.id);
 
     return res.status(201).json({
       success: true,
       message: "User created successfully",
-      data: { user, accessToken },
+      data: { user: sanitizeUser(user), accessToken },
     });
   } catch (error: any) {
     console.error(error);
@@ -65,7 +72,7 @@ const loginUser = async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
 
-     const user = await User.findOne({ where: { email } });
+    const user = await User.findOne({ where: { email } });
     if (!user) {
       return res.status(404).json({
         success: false,
@@ -74,7 +81,7 @@ const loginUser = async (req: Request, res: Response) => {
       });
     }
 
-     const passwordMatch = await bcrypt.compare(password, user.password);
+    const passwordMatch = await bcrypt.compare(password, user.password);
     if (!passwordMatch) {
       return res.status(401).json({
         success: false,
@@ -83,11 +90,11 @@ const loginUser = async (req: Request, res: Response) => {
       });
     }
 
-     const { accessToken } = await generateTokens(user.dataValues.id);
+    const { accessToken } = await generateTokens(user.dataValues.id);
     return res.status(200).json({
       success: true,
       message: "Login successful",
-      data: { user, accessToken },
+      data: { user: sanitizeUser(user), accessToken },
     });
   } catch (error: any) {
     console.error(error);
@@ -102,7 +109,12 @@ const loginUser = async (req: Request, res: Response) => {
 
 const forgotPassword = async (req: Request, res: Response) => {
   try {
-    const user = await User.findOne({ where: { email: req.body.email } });
+    const email =
+      typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!email || !email.includes("@")) {
+      return res.sendError(res, "ERR_VALIDATION");
+    }
+    const user = await User.findOne({ where: { email } });
     if (!user) {
       return res.sendError(res, "ERR_AUTH_WRONG_USERNAME_OR_PASSWORD");
     }
@@ -125,7 +137,11 @@ const forgotPassword = async (req: Request, res: Response) => {
         }
       );
     }
-    const link = `${process.env.ADMIN_URL}/auth/reset-password?token=${resetToken}`;
+    const resetBase =
+      process.env.FRONTEND_RESET_URL ||
+      process.env.ADMIN_URL ||
+      "http://localhost:3000";
+    const link = `${resetBase.replace(/\/$/, "")}/auth/reset-password?token=${resetToken}`;
 
     sendForgotEmail(link, user.email);
     return res.send({
@@ -139,8 +155,13 @@ const forgotPassword = async (req: Request, res: Response) => {
 };
 
 const resetPassword = async (req: Request, res: Response) => {
-  console.log(req.body.token, "===");
   try {
+    if (!req.body?.token || typeof req.body.token !== "string") {
+      return res.sendError(res, "ERR_AUTH_WRONG_TOKEN");
+    }
+    if (!req.body?.password || String(req.body.password).length < 8) {
+      return res.sendError(res, "ERR_VALIDATION");
+    }
     const userToken = await UserToken.findOne({
       where: { token: req.body.token },
     });
@@ -177,9 +198,7 @@ const getUsers = async (req: Request, res: Response) => {
 
 const myDetails = async (req: Request, res: Response) => {
   try {
-    const authenticatedReq = req as any;
-
-    const userId = authenticatedReq.user._id;
+    const userId = getAuthUserId(req);
     if (!userId) {
       return res.sendError(res, "Invalid Token");
     }
@@ -204,7 +223,13 @@ const myDetails = async (req: Request, res: Response) => {
 
 const updateUserDetails = async (req: Request, res: Response) => {
   try {
-    const { userId, newPassword, newUsername } = req.body;
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.sendError(res, "Unauthorized");
+    }
+
+    // Ignore body.userId — only the JWT subject may update their own profile.
+    const { newPassword, newUsername } = req.body;
     const user = await User.findOne({ where: { id: userId } });
 
     if (!user) {
@@ -223,12 +248,90 @@ const updateUserDetails = async (req: Request, res: Response) => {
     }
 
     await User.update(updatedFields, { where: { id: userId } });
-    const updatedUser = await User.findOne({ where: { id: userId } });
+    const updatedUser = await User.findOne({
+      where: { id: userId },
+      attributes: { exclude: ["password"] },
+    });
 
     return res.sendSuccess(res, {
       message: "User details updated successfully",
-      username: updatedUser.username,
+      username: updatedUser?.username,
     });
+  } catch (error: any) {
+    console.error(error);
+    return res.sendError(res, "ERR_INTERNAL_SERVER_ERROR");
+  }
+};
+
+type UserPrefsPayload = {
+  locale: string;
+  showContinueWatchingOnHome: boolean;
+};
+
+function prefsFromUser(user: any): UserPrefsPayload {
+  const json = typeof user?.toJSON === "function" ? user.toJSON() : user;
+  return {
+    locale: json.locale ?? "en",
+    showContinueWatchingOnHome:
+      json.show_continue_watching_on_home !== false &&
+      json.show_continue_watching_on_home !== 0,
+  };
+}
+
+const getUserPrefs = async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.sendError(res, "Unauthorized");
+    }
+
+    const user = await User.findOne({
+      where: { id: userId },
+      attributes: ["locale", "show_continue_watching_on_home"],
+    });
+    if (!user) {
+      return res.sendError(res, "User not found");
+    }
+
+    return res.sendSuccess(res, prefsFromUser(user));
+  } catch (error: any) {
+    console.error(error);
+    return res.sendError(res, "ERR_INTERNAL_SERVER_ERROR");
+  }
+};
+
+const updateUserPrefs = async (req: Request, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    if (!userId) {
+      return res.sendError(res, "Unauthorized");
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (typeof req.body?.locale === "string") {
+      const locale = req.body.locale.trim().slice(0, 8);
+      if (locale.length > 0) {
+        patch.locale = locale;
+      }
+    }
+    if (typeof req.body?.showContinueWatchingOnHome === "boolean") {
+      patch.show_continue_watching_on_home = req.body.showContinueWatchingOnHome;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      return res.sendError(res, "ERR_VALIDATION");
+    }
+
+    await User.update(patch, { where: { id: userId } });
+    const user = await User.findOne({
+      where: { id: userId },
+      attributes: ["locale", "show_continue_watching_on_home"],
+    });
+    if (!user) {
+      return res.sendError(res, "User not found");
+    }
+
+    return res.sendSuccess(res, prefsFromUser(user));
   } catch (error: any) {
     console.error(error);
     return res.sendError(res, "ERR_INTERNAL_SERVER_ERROR");
@@ -243,4 +346,6 @@ export {
   resetPassword,
   myDetails,
   updateUserDetails,
+  getUserPrefs,
+  updateUserPrefs,
 };
